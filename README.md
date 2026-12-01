@@ -99,6 +99,13 @@ Type it and press **⌘/Ctrl+Enter**; it drops into the same list, editable and 
 other entry (it just has no **⌖ reveal**, since there's nothing to point at). Notes are delivered in
 the same batch tagged `kind: "note"` with no element context.
 
+### Moving the overlay
+
+The pill starts in the bottom-right corner with the panel above it. If it covers what you want to
+annotate, drag the pill or the panel header anywhere in the window: both move together, the panel
+opens on whichever side of the pill has room, and nothing can be dragged off screen. The position
+survives a reveal reload; double-click the panel header to put it back in the corner.
+
 ## Changelog verification
 
 After a round of fixes, the agent can deliver a **changelog** — a structured list of what it changed —

@@ -251,6 +251,34 @@ export function applyRowState(pending, changelogId, rowState, comment, context, 
   return next;
 }
 
+// Where the pill and the panel go. `pos` is where the user dragged the pill's
+// top-left corner (null ⇒ never moved ⇒ the default bottom-right corner). The
+// pill is clamped `edge` px inside the viewport; the panel opens above the pill
+// when the pill is in the lower half, below it in the upper half, with its
+// left edge on the pill's in the left half and its right edge in the right
+// half, never taller than the room on that side (nor `maxFrac` of the viewport).
+// Returns CSS pixel values; the panel gets `top` or `bottom`, the other null.
+export function overlayLayout({ pos, pill, viewport, panelWidth, edge = 16, gap = 8, maxFrac = 0.6 }) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  const vw = viewport.width;
+  const vh = viewport.height;
+  const px = clamp(pos ? pos.x : vw - pill.width - edge, edge, vw - pill.width - edge);
+  const py = clamp(pos ? pos.y : vh - pill.height - edge, edge, vh - pill.height - edge);
+  const below = py + pill.height / 2 < vh / 2;
+  const rightAligned = px + pill.width / 2 > vw / 2;
+  const left = clamp(rightAligned ? px + pill.width - panelWidth : px, edge, vw - panelWidth - edge);
+  const room = below ? vh - (py + pill.height + gap) - edge : py - gap - edge;
+  return {
+    pill: { left: px, top: py },
+    panel: {
+      left,
+      top: below ? py + pill.height + gap : null,
+      bottom: below ? null : vh - py + gap,
+      maxHeight: Math.max(120, Math.min(room, vh * maxFrac)),
+    },
+  };
+}
+
 // --- interactive UI (browser only) -----------------------------------------
 
 function boot() {
@@ -259,6 +287,7 @@ function boot() {
 
   const STORE_KEY = "annotate-ui.pending";
   const MIN_KEY = "annotate-ui.minimized"; // panel-minimised state, survives a reveal reload
+  const POS_KEY = "annotate-ui.position"; // where the pill was dragged, survives a reveal reload
   const REVEAL_KEY = "annotate-ui.reveal"; // survives a reload so a cross-route reveal can finish after boot
   const CHANGELOG_KEY = "annotate-ui.changelog"; // verification checklist, survives a reveal reload
   const REVEAL_BOOT_TRIES = 14; // ~2s of 150ms retries — SPA views often mount after the overlay boots
@@ -267,6 +296,9 @@ function boot() {
     active: false,
     pending: loadPending(),
     minimized: loadMinimized(),
+    position: loadPosition(), // dragged pill top-left {x, y}, or null for the default corner
+    drag: null, // { startX, startY, fromX, fromY, moved } while a pointer drags the pill/header
+    swallowClick: false, // the click that ends a drag is not a toggle
     lastMessageId: 0,
     hovered: null,
     editing: null, // index of the pending row currently being edited (or null)
@@ -330,9 +362,25 @@ function boot() {
       return false;
     }
   }
-  // Minimise the panel to just the bottom-right pill so the corner it occupies
-  // is free to click-annotate; independent of annotate on/off. A ⤢ button on the
-  // pill restores it. Persisted so a reveal-navigation reload keeps the state.
+  function loadPosition() {
+    try {
+      const p = JSON.parse(sessionStorage.getItem(POS_KEY) || "null");
+      return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null;
+    } catch {
+      return null;
+    }
+  }
+  function savePosition() {
+    try {
+      if (state.position) sessionStorage.setItem(POS_KEY, JSON.stringify(state.position));
+      else sessionStorage.removeItem(POS_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+  // Minimise the panel to just the pill so the spot it occupies is free to
+  // click-annotate; independent of annotate on/off. A ⤢ button on the pill
+  // restores it. Persisted so a reveal-navigation reload keeps the state.
   function setMinimized(on) {
     state.minimized = on;
     try {
@@ -345,6 +393,7 @@ function boot() {
   function applyPanelVisibility() {
     panel.style.display = state.minimized ? "none" : "block";
     restore.style.display = state.minimized ? "inline-flex" : "none";
+    layout(); // the ⤢ changed the pill's width
   }
 
   // Shadow-DOM host so the app's CSS can never touch our UI (and vice-versa).
@@ -371,12 +420,14 @@ function boot() {
     state.active = on;
     toggleLabel.textContent = on ? "● Annotating — Esc to stop" : "✎ Annotate";
     toggle.dataset.on = on ? "1" : "0";
+    layout(); // the label's width changed
     highlight.style.display = "none";
     document.body.style.cursor = on ? "crosshair" : "";
   }
 
   toggle.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (state.swallowClick) return; // that was the end of a drag
     setActive(!state.active);
   });
 
@@ -391,10 +442,78 @@ function boot() {
     setMinimized(false);
   });
 
+  // ---- moving: drag the pill or the panel header; double-click the header to
+  // put both back in the bottom-right corner. layout() re-clamps on every
+  // change, so a resize or a longer label never pushes the pill off screen.
+  const phead = root.getElementById("phead");
+  function layout() {
+    const r = toggle.getBoundingClientRect();
+    const l = overlayLayout({
+      pos: state.position,
+      pill: { width: r.width, height: r.height },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      panelWidth: panel.offsetWidth || 320,
+    });
+    Object.assign(toggle.style, { left: l.pill.left + "px", top: l.pill.top + "px", right: "auto", bottom: "auto" });
+    Object.assign(panel.style, {
+      left: l.panel.left + "px",
+      right: "auto",
+      top: l.panel.top == null ? "auto" : l.panel.top + "px",
+      bottom: l.panel.bottom == null ? "auto" : l.panel.bottom + "px",
+      maxHeight: l.panel.maxHeight + "px",
+    });
+    return l;
+  }
+  window.addEventListener("resize", layout);
+  const DRAG_SLOP = 4; // px before a press becomes a drag, so a plain click still clicks
+  function startDrag(e) {
+    // Not from the header's own buttons: capturing the pointer would steal their click.
+    if (e.button !== 0 || (e.currentTarget === phead && e.target.closest?.("button"))) return;
+    const r = toggle.getBoundingClientRect();
+    state.drag = { startX: e.clientX, startY: e.clientY, fromX: r.left, fromY: r.top, moved: false };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  }
+  function moveDrag(e) {
+    const d = state.drag;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.abs(dx) < DRAG_SLOP && Math.abs(dy) < DRAG_SLOP) return;
+    if (!d.moved) {
+      d.moved = true;
+      highlight.style.display = "none";
+      host.style.cursor = "grabbing";
+    }
+    state.position = { x: d.fromX + dx, y: d.fromY + dy };
+    const l = layout();
+    state.position = { x: l.pill.left, y: l.pill.top }; // keep what is shown, not past the edge
+  }
+  function endDrag() {
+    const d = state.drag;
+    state.drag = null;
+    if (!d || !d.moved) return;
+    host.style.cursor = "";
+    state.swallowClick = true;
+    setTimeout(() => (state.swallowClick = false), 0); // only the click this release makes
+    savePosition();
+  }
+  for (const handle of [toggle, phead]) {
+    handle.addEventListener("pointerdown", startDrag);
+    handle.addEventListener("pointermove", moveDrag);
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+  }
+  phead.addEventListener("dblclick", (e) => {
+    if (e.target.closest?.("button")) return;
+    state.position = null;
+    savePosition();
+    layout();
+  });
+
   window.addEventListener(
     "mousemove",
     (e) => {
-      if (!state.active) return;
+      if (!state.active || state.drag?.moved) return;
       // Alt/⌥ held → the next click drives the APP (pass-through), it won't
       // annotate. Drop the highlight + crosshair so that intent is visible.
       if (e.altKey) {
@@ -957,7 +1076,8 @@ const TEMPLATE = `
     70%  { box-shadow:0 0 0 3px rgba(255,193,94,.7); background:rgba(255,193,94,.18) }
     100% { box-shadow:0 0 0 3px rgba(255,193,94,0);  background:rgba(255,193,94,0) }
   }
-  #toggle { position: fixed; right:16px; bottom:16px; pointer-events:auto; z-index:5;
+  #toggle { position: fixed; right:16px; bottom:16px; pointer-events:auto; z-index:5; touch-action:none;
+        white-space:nowrap; /* placed by its left edge: keep its own width, never wrap at the viewport edge */
         display:inline-flex; align-items:center; gap:8px;
         background:#1b1e24; color:#e8eaed; border:1px solid #3a3f47; border-radius:20px;
         padding:8px 14px; font-size:13px; cursor:pointer; box-shadow:0 4px 14px rgba(0,0,0,.4) }
@@ -967,7 +1087,8 @@ const TEMPLATE = `
   #panel { position: fixed; right:16px; bottom:60px; width:320px; max-height:60vh; overflow:auto;
         pointer-events:auto; z-index:5; background:#14161b; color:#e8eaed; border:1px solid #3a3f47;
         border-radius:10px; padding:10px; box-shadow:0 8px 28px rgba(0,0,0,.5); font-size:13px }
-  #phead { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px }
+  #phead { display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;
+        cursor:grab; touch-action:none; user-select:none }
   #panel h4 { margin:0; font-size:12px; color:#9aa0a6; font-weight:600 }
   #min { background:none; border:none; color:#8b9199; cursor:pointer; font-size:18px; line-height:1;
         padding:0 4px; border-radius:4px }
@@ -1034,7 +1155,7 @@ const TEMPLATE = `
 <button id="toggle"><span id="toggle-label">✎ Annotate</span><span id="restore" title="Restore panel">⤢</span></button>
 <div id="panel">
   <div id="phead">
-    <h4>Annotations (<span id="count">0</span>)</h4>
+    <h4 title="Drag to move · double-click to reset">Annotations (<span id="count">0</span>)</h4>
     <button id="min" title="Minimise">–</button>
   </div>
   <div id="hint"><b>Alt/⌥-click</b> to use the app (open menus &amp; popups), then click inside to annotate.</div>

@@ -41,12 +41,13 @@ and hosts callback routes under `/__annotate/*`. You drive it with a small Node 
      element)" in the markdown summary — treat them as general feedback about the page, not a pin.
      (The QML overlay has the same freeform-note composer, emitting the identical `kind: "note"` shape.)
    - The panel **minimises to the pill** (a `–` button on the panel collapses it; a `⤢` on the
-     bottom-right pill restores it) so the user can annotate elements underneath it in that corner —
+     pill restores it) so the user can annotate elements underneath it —
      both overlays behave the same way. Minimising is independent of annotate on/off; nothing about
      the payloads changes.
-   - In the **QML overlay** the pill starts bottom-left and **can be moved**: drag the pill or the
-     panel header anywhere in the window (pill and panel move together; the panel opens on the side
-     with room). Double-click the panel header to put it back in the corner.
+   - The pill and panel **can be moved**: drag the pill or the panel header anywhere in the window
+     (they move together; the panel opens on the side with room). Double-click the panel header to
+     put them back in the corner — bottom-right in the web overlay (where a dragged position
+     survives a reveal reload), bottom-left in the QML one.
    - Keep `poll` in the foreground (same discipline as lavish). Only background it through a
      harness-native tracked background-job facility that is guaranteed to resume/notify you when it
      returns. Never `nohup`/`&`/`disown` it without a verified wake path.
