@@ -44,6 +44,9 @@ and hosts callback routes under `/__annotate/*`. You drive it with a small Node 
      bottom-right pill restores it) so the user can annotate elements underneath it in that corner —
      both overlays behave the same way. Minimising is independent of annotate on/off; nothing about
      the payloads changes.
+   - In the **QML overlay** the pill starts bottom-left and **can be moved**: drag the pill or the
+     panel header anywhere in the window (pill and panel move together; the panel opens on the side
+     with room). Double-click the panel header to put it back in the corner.
    - Keep `poll` in the foreground (same discipline as lavish). Only background it through a
      harness-native tracked background-job facility that is guaranteed to resume/notify you when it
      returns. Never `nohup`/`&`/`disown` it without a verified wake path.
@@ -164,7 +167,8 @@ two context properties (`annotateServerUrl`, optional `annotateHost`) and parent
 window. The full wiring + payload contract, with **C++ and PySide6 shim sketches**, is in
 [`qml/HOST-CONTRACT.md`](qml/HOST-CONTRACT.md). It carries the same interactions as the web overlay —
 toggle/click-to-pin, **Alt/⌥ pass-through**, the **freeform-note composer** (Ctrl+Enter →
-`kind: "note"`), and **minimise-to-pill**.
+`kind: "note"`), and **minimise-to-pill** — plus a **movable** pill and panel (drag the pill or the
+panel header; double-click the header to reset).
 
 Per element pin it captures `objectName`, `qmlType`, `typeChain`, `qmlFile` (repo-relative, `""` when
 no `sourceFile` host hook), `props` (geometry + a few like `text`), and no exact line — grep `qmlFile`
