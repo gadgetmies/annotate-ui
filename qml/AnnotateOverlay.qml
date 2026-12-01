@@ -39,11 +39,47 @@ Item {
     }
 
     property bool annotating: false
-    // Minimise the panel to just the bottom-left pill so you can annotate
-    // elements in that corner; independent of annotate on/off. Leaving annotate
-    // mode clears it so re-entering shows the panel again.
+    // Minimise the panel to just the pill so you can annotate elements under
+    // it; independent of annotate on/off. Leaving annotate mode clears it so
+    // re-entering shows the panel again.
     property bool minimized: false
     onAnnotatingChanged: if (!annotating) minimized = false
+
+    // ---- position (drag the pill or the panel header) ----------------------
+    // The pill starts in the bottom-left corner; dragging it (or the panel
+    // header) moves pill and panel together. The dragged-to spot is kept for the
+    // overlay's lifetime; NaN means "never moved", i.e. the default corner.
+    // Positions are clamped to the window, so a resize never strands it.
+    readonly property real _edge: 16
+    property real _pillX: NaN
+    property real _pillY: NaN
+    function resetPosition() { root._pillX = NaN; root._pillY = NaN; }
+    function _clamp(v, lo, hi) { return Math.max(lo, Math.min(v, hi)); }
+    // One drag at a time, shared by the pill and the header. `_dragMoved`
+    // survives the release so the click that follows it is not a toggle.
+    property bool _dragArmed: false
+    property bool _dragMoved: false
+    property point _dragStart: Qt.point(0, 0)
+    property point _dragFrom: Qt.point(0, 0)
+    function _dragPress(item, x, y) {
+        root._dragStart = item.mapToItem(root, x, y);
+        root._dragFrom = Qt.point(pill.x, pill.y);
+        root._dragArmed = true;
+        root._dragMoved = false;
+    }
+    function _dragMove(item, x, y) {
+        if (!root._dragArmed)
+            return;
+        var p = item.mapToItem(root, x, y);
+        var dx = p.x - root._dragStart.x, dy = p.y - root._dragStart.y;
+        var slop = Qt.styleHints.startDragDistance;
+        if (!root._dragMoved && Math.abs(dx) < slop && Math.abs(dy) < slop)
+            return;
+        root._dragMoved = true;
+        root._pillX = root._clamp(root._dragFrom.x + dx, root._edge, root.width - pill.width - root._edge);
+        root._pillY = root._clamp(root._dragFrom.y + dy, root._edge, root.height - pill.height - root._edge);
+    }
+    function _dragRelease() { root._dragArmed = false; }
 
     // ---- host contract (injected context properties, guarded) --------------
     // `typeof` guards keep the overlay working even if a host forgets to set one
@@ -976,9 +1012,10 @@ Item {
         id: pill
         objectName: "annotatePill"
         z: 6
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        anchors.margins: 16
+        x: root._clamp(isNaN(root._pillX) ? root._edge : root._pillX,
+                       root._edge, root.width - width - root._edge)
+        y: root._clamp(isNaN(root._pillY) ? root.height - height - root._edge : root._pillY,
+                       root._edge, root.height - height - root._edge)
         radius: 20
         height: 34
         width: pillRow.implicitWidth + 24
@@ -990,14 +1027,24 @@ Item {
         // pillRow so the restore glyph's own MouseArea (a child of pillRow)
         // paints/handles on top of this and can swallow its click.
         // Takes every button, the wheel and hover over the whole pill, so none
-        // of it reaches the app underneath; only a left click toggles.
+        // of it reaches the app underneath; only a left click toggles, and a
+        // left-button drag moves the pill (and the panel with it) instead.
         MouseArea {
+            objectName: "annotatePillMouse"
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
             hoverEnabled: true
             preventStealing: true
-            onClicked: mouse => {
+            cursorShape: root._dragMoved && pressed ? Qt.ClosedHandCursor : Qt.ArrowCursor
+            onPressed: mouse => {
                 if (mouse.button === Qt.LeftButton)
+                    root._dragPress(this, mouse.x, mouse.y);
+            }
+            onPositionChanged: mouse => root._dragMove(this, mouse.x, mouse.y)
+            onReleased: root._dragRelease()
+            onCanceled: root._dragRelease()
+            onClicked: mouse => {
+                if (mouse.button === Qt.LeftButton && !root._dragMoved)
                     root.requestAnnotate();
             }
             onWheel: wheel => { wheel.accepted = true; }
@@ -1044,17 +1091,25 @@ Item {
         // OR whenever a verification checklist is present (so the user can sign off
         // on it without first entering annotate mode).
         visible: (root.annotating || !root.connected || root._changelog.length > 0) && !root.minimized
-        anchors.left: parent.left
-        anchors.bottom: pill.top
-        anchors.leftMargin: 16
-        anchors.bottomMargin: 8
+        // Beside the pill wherever it was dragged: above it when the pill is in
+        // the lower half of the window, below it in the upper half; left edges
+        // aligned in the left half, right edges in the right half. Clamped so
+        // it stays inside the window.
+        readonly property real gap: 8
+        readonly property bool below: pill.y + pill.height / 2 < root.height / 2
+        readonly property bool rightAligned: pill.x + pill.width / 2 > root.width / 2
+        x: root._clamp(rightAligned ? pill.x + pill.width - width : pill.x,
+                       root._edge, root.width - width - root._edge)
+        y: below ? pill.y + pill.height + gap : pill.y - gap - height
         width: 300
         radius: 10
         color: "#14161b"
         border.color: "#3a3f47"
-        // Never taller than the window: the room above the pill, less a top
-        // margin. The header stays put; the body scrolls inside what is left.
-        readonly property real maxHeight: Math.max(120, pill.y - anchors.bottomMargin - 16)
+        // Never taller than the window: the room on the pill's open side, less
+        // an edge margin. The header stays put; the body scrolls inside what is left.
+        readonly property real maxHeight: Math.max(120, below
+            ? root.height - (pill.y + pill.height + gap) - root._edge
+            : pill.y - gap - root._edge)
         implicitHeight: 10 + panelHeader.height + 8 + pcol.implicitHeight + 10
         height: Math.min(implicitHeight, maxHeight)
 
@@ -1081,6 +1136,25 @@ Item {
             anchors.right: parent.right
             anchors.margins: 10
             height: minBtn.implicitHeight
+            // Drag the header to move the panel and pill; double-click it to
+            // put them back in the bottom-left corner. Below the buttons, so
+            // they keep their clicks.
+            MouseArea {
+                objectName: "annotatePanelMoveHandle"
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: root._dragMoved && pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                onPressed: mouse => root._dragPress(this, mouse.x, mouse.y)
+                onPositionChanged: mouse => root._dragMove(this, mouse.x, mouse.y)
+                onReleased: root._dragRelease()
+                onCanceled: root._dragRelease()
+                onDoubleClicked: root.resetPosition()
+                ToolTip.visible: containsMouse && !pressed
+                ToolTip.delay: 800
+                ToolTip.text: "Drag to move · double-click to reset"
+            }
             Text {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter

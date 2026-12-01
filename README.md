@@ -161,7 +161,9 @@ does its own HTTP transport, hit-testing, type introspection, and pending-pin st
 A host (C++ **or** Python) only injects an `annotateServerUrl` string and an optional `annotateHost`
 object, then parents the overlay into the window — full wiring, payload shape, and C++/PySide6 shim
 sketches are in [`qml/HOST-CONTRACT.md`](./qml/HOST-CONTRACT.md). Pins arrive through the same
-`annotate-ui poll`, tagged `surface: "qml"`.
+`annotate-ui poll`, tagged `surface: "qml"`. The overlay's pill starts in the bottom-left corner;
+drag it (or the panel header) to move both out of the way, and double-click the header to put them
+back.
 
 ## How it works
 
